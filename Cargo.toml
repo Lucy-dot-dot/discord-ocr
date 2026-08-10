@@ -1,0 +1,16 @@
+[package]
+name = "discord-ocrs"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache", "temp_cache"] }
+serde = { version = "1", features = ["derive"] }
+log = "0.4"
+log4rs = "1"
+toml = "1.1.2"
+ocrs = "0.12.2"
+rten = "0.24.0"
+reqwest = "0.13.4"
+image = "0.25.10"
