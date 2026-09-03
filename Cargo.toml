@@ -14,3 +14,14 @@ ocrs = "0.12.2"
 rten = "0.24.0"
 reqwest = "0.13.4"
 image = "0.25.10"
+regex = "1.13.1"
+
+[profile.dev.package.rten]
+opt-level = 3
+
+[profile.dev.package.ocrs]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+

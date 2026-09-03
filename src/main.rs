@@ -10,19 +10,31 @@ use log4rs::encode::pattern::PatternEncoder;
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use rten::Model;
 use serde::Deserialize;
+use serenity::prelude::Mentionable;
 use serenity::Client;
 use serenity::all::{
-    ChannelId, Context, CreateMessage, EventHandler, GatewayIntents, Message, Ready,
+    ChannelId, Context, CreateMessage, EventHandler, GatewayIntents, Message, Ready, RoleId,
 };
 use std::error::Error;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+
+use crate::automod::RuleStore;
+
+mod automod;
+
+const AUTOMOD_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Config {
     #[serde(default)]
     pub token: String,
     pub msg_channel: ChannelId,
+    pub automod_channel: ChannelId,
+    #[serde(default)]
+    pub automod_exempt_roles: Vec<RoleId>,
 }
 
 impl Config {
@@ -94,6 +106,8 @@ fn init_logging() -> Result<(), Box<dyn Error>> {
 pub struct Handler {
     config: Arc<Config>,
     engine: OcrEngine,
+    automod_rules: Arc<RuleStore>,
+    automod_refresh_started: AtomicBool,
 }
 
 #[serenity::async_trait]
@@ -150,6 +164,7 @@ impl EventHandler for Handler {
 
         for img in images {
             log::debug!("Parsing image");
+            // TODO: animated images (GIFs) only decode their first frame
             let parsed = match ImageReader::new(Cursor::new(img)).with_guessed_format() {
                 Ok(image) => match image.decode() {
                     Ok(image) => image.into_rgb8(),
@@ -192,7 +207,7 @@ impl EventHandler for Handler {
             match self
                 .config
                 .msg_channel
-                .send_message(&ctx.http, CreateMessage::new().content(text))
+                .send_message(&ctx.http, CreateMessage::new().content(&text))
                 .await
             {
                 Ok(_) => {
@@ -202,7 +217,52 @@ impl EventHandler for Handler {
                     log::error!("Error sending message: {}", err);
                 }
             }
+
+            if let Some(matched) = self.automod_rules.check_message(&ctx, &message, &text).await {
+                log::info!(
+                    "Automod rule {:?} matched image text from {}",
+                    matched.rule_name,
+                    message.author.tag()
+                );
+                let alert = format!(
+                    "Automod rule **{}** (actions: {}) matched text in an image by {} ({}) in {}: `{}`\n{}",
+                    matched.rule_name,
+                    matched.actions.join(", "),
+                    message.author.mention(),
+                    message.author.tag(),
+                    message.channel_id.mention(),
+                    matched.matched,
+                    message.link()
+                );
+                if let Err(err) = self
+                    .config
+                    .automod_channel
+                    .send_message(&ctx.http, CreateMessage::new().content(alert))
+                    .await
+                {
+                    log::error!("Error sending automod alert: {}", err);
+                }
+            }
         }
+    }
+
+    async fn cache_ready(&self, ctx: Context, _guilds: Vec<serenity::all::GuildId>) {
+        // cache_ready fires again on reconnects, only start the refresh task once
+        if self.automod_refresh_started.swap(true, Ordering::SeqCst) {
+            return;
+        }
+
+        let rules = Arc::clone(&self.automod_rules);
+        let http = ctx.http.clone();
+        let cache = Arc::clone(&ctx.cache);
+
+        tokio::spawn(async move {
+            loop {
+                let guilds = cache.guilds();
+                rules.refresh(&http, guilds).await;
+                tokio::time::sleep(AUTOMOD_REFRESH_INTERVAL).await;
+            }
+        });
     }
 
     async fn ready(&self, _ctx: Context, _ready: Ready) {
@@ -229,9 +289,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let config: Config = toml::from_str(&raw)?;
     let token = config.resolve_token();
 
+    let exempt_roles = config.automod_exempt_roles.clone();
+
     let handler = Handler {
         config: Arc::new(config),
         engine,
+        automod_rules: Arc::new(RuleStore::new(exempt_roles)),
+        automod_refresh_started: AtomicBool::new(false),
     };
 
     let intents = GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILD_MESSAGES;
