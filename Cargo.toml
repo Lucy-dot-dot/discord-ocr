@@ -4,17 +4,17 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
 serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache", "temp_cache"] }
-serde = { version = "1", features = ["derive"] }
-log = "0.4"
+serde = { version = "1.0.230", features = ["derive"] }
+log = "0.4.35"
 log4rs = "1"
-toml = "1.1.2"
-ocrs = "0.12.2"
-rten = "0.24.0"
-reqwest = "0.13.4"
+toml = "1.2.3+spec-1.1.0"
+ocrs = "0.14.0"
+rten = "0.28.0"
+reqwest = "0.13.5"
 image = "0.25.10"
-regex = "1.13.1"
+regex = "1.13.2"
 
 [profile.dev.package.rten]
 opt-level = 3
