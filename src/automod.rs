@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use regex::{Regex, RegexBuilder};
 use serenity::all::{
@@ -9,22 +9,31 @@ use tokio::sync::RwLock;
 
 /// A rule that matched, with details about what and which rule triggered.
 pub struct AutomodMatch {
-    pub rule_name: String,
     pub matched: String,
-    pub actions: Vec<&'static str>,
+    pub rule_name: String,
+    pub action: ParsedAction
 }
 
 /// Auto moderation rule with pre-compiled regexes.
 pub struct ParsedAutomodRule {
     pub name: String,
-    pub actions: Vec<Action>,
     pub exempt_roles: Vec<RoleId>,
     pub exempt_channels: Vec<ChannelId>,
+
+    // Action
+    pub action: ParsedAction,
 
     // Trigger
     pub allow_regex: Regex,
     pub deny_regex: Regex,
     pub regex_patterns: Vec<Regex>,
+}
+
+#[derive(Clone)]
+pub struct ParsedAction {
+    pub alert_msg: Option<String>,
+    pub timeout_duration: Option<Duration>,
+    pub alert_channel: Option<ChannelId>,
 }
 
 /// Cache of the auto moderation rules of all guilds, regularly refreshed from the Discord API.
@@ -129,7 +138,11 @@ impl RuleStore {
             }
 
             if let Some(matched) = rule.flag_if_blocking(content) {
-                return Some(matched);
+                return Some(AutomodMatch {
+                    matched,
+                    rule_name: rule.name.clone(),
+                    action: rule.action.clone()
+                })
             }
         }
 
@@ -165,6 +178,44 @@ fn parse_rule(rule: Rule) -> Option<ParsedAutomodRule> {
     ))
 }
 
+impl ParsedAction {
+    pub fn from_actions (actions: Vec<Action>) -> Self {
+            let timeout_duration = actions
+            .iter()
+            .find_map(|a| {
+                match a {
+                    Action::Timeout(v) => Some(*v),
+                    _ => None
+                }
+            });
+        
+        let alert_msg = actions
+            .iter()
+            .find_map(|a| {
+                match a {
+                    Action::BlockMessage{custom_message: Some(msg)} => Some(msg.clone()),
+                    Action::BlockMessage{custom_message: None} => Some(String::new()),
+                    _ => None
+                }
+            });
+
+        let alert_channel = actions
+            .iter()
+            .find_map(|a| {
+                match a {
+                    Action::Alert(channel) => Some(*channel),
+                    _ => None
+                }
+            });
+
+        ParsedAction {
+            timeout_duration,
+            alert_msg,
+            alert_channel
+        }
+    }
+}
+
 impl ParsedAutomodRule {
     /// Builds a rule with pre-compiled regexes from its raw trigger parts. Invalid regex patterns
     /// are skipped with a warning.
@@ -190,9 +241,37 @@ impl ParsedAutomodRule {
             }
         }
 
+        let timeout_duration = actions
+            .iter()
+            .find_map(|a| {
+                match a {
+                    Action::Timeout(v) => Some(*v),
+                    _ => None
+                }
+            });
+        
+        let alert_msg = actions
+            .iter()
+            .find_map(|a| {
+                match a {
+                    Action::BlockMessage{custom_message: Some(msg)} => Some(msg.clone()),
+                    Action::BlockMessage{custom_message: None} => Some(String::new()),
+                    _ => None
+                }
+            });
+
+        let alert_channel = actions
+            .iter()
+            .find_map(|a| {
+                match a {
+                    Action::Alert(channel) => Some(*channel),
+                    _ => None
+                }
+            });
+
         ParsedAutomodRule {
             name,
-            actions,
+            action: ParsedAction::from_actions(actions),
             exempt_roles,
             exempt_channels,
             allow_regex: list_to_regex(&allow_list),
@@ -200,42 +279,32 @@ impl ParsedAutomodRule {
             regex_patterns: compiled,
         }
     }
-
-    /// Whether this rule has a block message action, i.e. posting this text as a normal message
-    /// would get it blocked.
-    fn blocks(&self) -> bool {
-        self.actions
-            .iter()
-            .any(|action| matches!(action, Action::BlockMessage { .. }))
-    }
-
-    /// Returns a match only if the text triggers the rule *and* the rule would block the message.
-    fn flag_if_blocking(&self, content: &str) -> Option<AutomodMatch> {
+    // Returns a match only if the text triggers the rule *and* the rule would block the message.
+    fn flag_if_blocking(&self, content: &str) -> Option<String> {
         if !self.blocks() {
             return None;
         }
 
-        let matched = self.matches(content)?;
-        Some(AutomodMatch {
-            rule_name: self.name.clone(),
-            matched,
-            actions: self.actions.iter().map(action_kind).collect(),
-        })
+        self.matches(content)
+    }
+    fn blocks(&self) -> bool {
+        self.action.alert_msg.is_some()
     }
 
     fn matches(&self, content: &str) -> Option<String> {
+        // Direct discord regex
         for regex in &self.regex_patterns {
             if let Some(found) = regex.find(content) {
                 return Some(found.as_str().to_string());
             }
         }
 
-        if let Some(found) = self.deny_regex.find(content)
-            && !self.allow_regex.is_match(content)
-        {
-            return Some(found.as_str().to_string());
+        // Word regex filters
+        for found in self.deny_regex.find_iter(content) {
+            if !self.allow_regex.is_match(found.as_str()) {
+                return Some(found.as_str().to_string());
+            }
         }
-
         None
     }
 }
@@ -392,12 +461,12 @@ mod tests {
         let matched = rule
             .flag_if_blocking(&text)
             .expect("expected the NSFW Words rule to flag the image text");
-        assert_eq!(matched.rule_name, "NSFW Words");
+        //assert_eq!(matched.rule_name, "NSFW Words");
         assert!(
-            matched.matched.eq_ignore_ascii_case("opsec")
-                || matched.matched.eq_ignore_ascii_case("identity"),
+            matched.eq_ignore_ascii_case("opsec")
+                || matched.eq_ignore_ascii_case("identity"),
             "unexpected matched word: {}",
-            matched.matched
+            matched
         );
     }
 

@@ -10,15 +10,15 @@ use log4rs::encode::pattern::PatternEncoder;
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use rten::Model;
 use serde::Deserialize;
-use serenity::prelude::Mentionable;
 use serenity::Client;
 use serenity::all::{
     ChannelId, Context, CreateMessage, EventHandler, GatewayIntents, Message, Ready, RoleId,
 };
+use serenity::prelude::Mentionable;
 use std::error::Error;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::automod::RuleStore;
@@ -218,16 +218,19 @@ impl EventHandler for Handler {
                 }
             }
 
-            if let Some(matched) = self.automod_rules.check_message(&ctx, &message, &text).await {
+            if let Some(matched) = self
+                .automod_rules
+                .check_message(&ctx, &message, &text)
+                .await
+            {
                 log::info!(
                     "Automod rule {:?} matched image text from {}",
                     matched.rule_name,
                     message.author.tag()
                 );
                 let alert = format!(
-                    "Automod rule **{}** (actions: {}) matched text in an image by {} ({}) in {}: `{}`\n{}",
+                    "Automod rule **{}** matched text in an image by {} ({}) in {}: `{}`\n{}",
                     matched.rule_name,
-                    matched.actions.join(", "),
                     message.author.mention(),
                     message.author.tag(),
                     message.channel_id.mention(),
