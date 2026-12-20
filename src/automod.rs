@@ -293,11 +293,11 @@ fn list_to_regex(list: &[String]) -> Regex {
 
             let mut pattern = regex::escape(core).replace(' ', r"\s+");
 
-            if leading_star {
-                pattern.insert_str(0, r"\b\w*?");
+            if !leading_star {
+                pattern.insert_str(0, r"\b");
             }
-            if trailing_star {
-                pattern.push_str(r"\w*?\b");
+            if !trailing_star {
+                pattern.push_str(r"\b");
             }
 
             pattern
