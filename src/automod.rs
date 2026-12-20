@@ -230,10 +230,10 @@ impl ParsedAutomodRule {
             }
         }
 
-        for word in content.split_whitespace() {
-            if self.deny_regex.is_match(word) && !self.allow_regex.is_match(word) {
-                return Some(word.to_string());
-            }
+        if let Some(found) = self.deny_regex.find(content)
+            && !self.allow_regex.is_match(content)
+        {
+            return Some(found.as_str().to_string());
         }
 
         None
@@ -252,10 +252,36 @@ fn action_kind(action: &Action) -> &'static str {
 fn list_to_regex(list: &[String]) -> Regex {
     let regex = list
         .iter()
-        .map(|word| regex::escape(word).replace(r"\*", ".*"))
+        .map(|word| {
+            let mut core = word.as_str();
+            let leading_star = core
+                .strip_prefix('*')
+                .map(|rest| {
+                    core = rest;
+                })
+                .is_some();
+            let trailing_star = core
+                .strip_suffix('*')
+                .map(|rest| {
+                    core = rest;
+                })
+                .is_some();
+
+            let mut pattern = regex::escape(core).replace(' ', r"\s+");
+
+            if leading_star {
+                pattern.insert_str(0, r"\b\w*?");
+            }
+            if trailing_star {
+                pattern.push_str(r"\w*?\b");
+            }
+
+            pattern
+        })
         .collect::<Vec<_>>()
         .join("|");
-    RegexBuilder::new(&format!("^({regex})$"))
+
+    RegexBuilder::new(&regex)
         .case_insensitive(true)
         .build()
         .unwrap()
@@ -317,7 +343,8 @@ mod tests {
     use rten::Model;
 
     fn ocr_image(path: &str) -> String {
-        let detection_model = Model::load(include_bytes!("../text-detection.rten").to_vec()).unwrap();
+        let detection_model =
+            Model::load(include_bytes!("../text-detection.rten").to_vec()).unwrap();
         let recognition_model =
             Model::load(include_bytes!("../text-recognition.rten").to_vec()).unwrap();
         let engine = OcrEngine::new(OcrEngineParams {
@@ -350,7 +377,9 @@ mod tests {
 
         let rule = ParsedAutomodRule::from_parts(
             "NSFW Words".to_string(),
-            vec![Action::BlockMessage { custom_message: None }],
+            vec![Action::BlockMessage {
+                custom_message: None,
+            }],
             vec![],
             vec![],
             vec!["opsec".to_string(), "identity".to_string()],
