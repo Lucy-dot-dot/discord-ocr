@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 use regex::{Regex, RegexBuilder};
 use serenity::all::{
@@ -11,7 +11,7 @@ use tokio::sync::RwLock;
 pub struct AutomodMatch {
     pub matched: String,
     pub rule_name: String,
-    pub action: ParsedAction
+    pub action: ParsedAction,
 }
 
 /// Auto moderation rule with pre-compiled regexes.
@@ -141,8 +141,8 @@ impl RuleStore {
                 return Some(AutomodMatch {
                     matched,
                     rule_name: rule.name.clone(),
-                    action: rule.action.clone()
-                })
+                    action: rule.action.clone(),
+                });
             }
         }
 
@@ -179,39 +179,31 @@ fn parse_rule(rule: Rule) -> Option<ParsedAutomodRule> {
 }
 
 impl ParsedAction {
-    pub fn from_actions (actions: Vec<Action>) -> Self {
-            let timeout_duration = actions
-            .iter()
-            .find_map(|a| {
-                match a {
-                    Action::Timeout(v) => Some(*v),
-                    _ => None
-                }
-            });
-        
-        let alert_msg = actions
-            .iter()
-            .find_map(|a| {
-                match a {
-                    Action::BlockMessage{custom_message: Some(msg)} => Some(msg.clone()),
-                    Action::BlockMessage{custom_message: None} => Some(String::new()),
-                    _ => None
-                }
-            });
+    pub fn from_actions(actions: Vec<Action>) -> Self {
+        let timeout_duration = actions.iter().find_map(|a| match a {
+            Action::Timeout(v) => Some(*v),
+            _ => None,
+        });
 
-        let alert_channel = actions
-            .iter()
-            .find_map(|a| {
-                match a {
-                    Action::Alert(channel) => Some(*channel),
-                    _ => None
-                }
-            });
+        let alert_msg = actions.iter().find_map(|a| match a {
+            Action::BlockMessage {
+                custom_message: Some(msg),
+            } => Some(msg.clone()),
+            Action::BlockMessage {
+                custom_message: None,
+            } => Some(String::new()),
+            _ => None,
+        });
+
+        let alert_channel = actions.iter().find_map(|a| match a {
+            Action::Alert(channel) => Some(*channel),
+            _ => None,
+        });
 
         ParsedAction {
             timeout_duration,
             alert_msg,
-            alert_channel
+            alert_channel,
         }
     }
 }
@@ -240,34 +232,6 @@ impl ParsedAutomodRule {
                 ),
             }
         }
-
-        let timeout_duration = actions
-            .iter()
-            .find_map(|a| {
-                match a {
-                    Action::Timeout(v) => Some(*v),
-                    _ => None
-                }
-            });
-        
-        let alert_msg = actions
-            .iter()
-            .find_map(|a| {
-                match a {
-                    Action::BlockMessage{custom_message: Some(msg)} => Some(msg.clone()),
-                    Action::BlockMessage{custom_message: None} => Some(String::new()),
-                    _ => None
-                }
-            });
-
-        let alert_channel = actions
-            .iter()
-            .find_map(|a| {
-                match a {
-                    Action::Alert(channel) => Some(*channel),
-                    _ => None
-                }
-            });
 
         ParsedAutomodRule {
             name,
@@ -306,15 +270,6 @@ impl ParsedAutomodRule {
             }
         }
         None
-    }
-}
-
-fn action_kind(action: &Action) -> &'static str {
-    match action {
-        Action::BlockMessage { .. } => "BlockMessage",
-        Action::Alert(_) => "Alert",
-        Action::Timeout(_) => "Timeout",
-        _ => "Unknown",
     }
 }
 
@@ -463,8 +418,7 @@ mod tests {
             .expect("expected the NSFW Words rule to flag the image text");
         //assert_eq!(matched.rule_name, "NSFW Words");
         assert!(
-            matched.eq_ignore_ascii_case("opsec")
-                || matched.eq_ignore_ascii_case("identity"),
+            matched.eq_ignore_ascii_case("opsec") || matched.eq_ignore_ascii_case("identity"),
             "unexpected matched word: {}",
             matched
         );
