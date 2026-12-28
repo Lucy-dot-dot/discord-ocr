@@ -4,8 +4,19 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
-serenity = { version = "0.12", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache", "temp_cache"] }
+serenity = {
+    git = "https://github.com/serenity-rs/serenity.git",
+    rev = "f586701e3021b866204d6dbbc6b11810fd9489bf",
+    default-features = false,
+    features = [
+        "gateway",
+        "rustls_backend",
+        "model",
+        "cache",
+        "temp_cache"
+    ]
+}
+tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1.0.230", features = ["derive"] }
 log = "0.4.35"
 log4rs = "1"
