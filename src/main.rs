@@ -12,21 +12,14 @@ use rten::Model;
 use serde::Deserialize;
 use serenity::Client;
 use serenity::all::{
-    ChannelId, Context, CreateMessage, EventHandler, FullEvent, GatewayIntents, GenericChannelId,
-    Message, Ready, RoleId, Token,
+    Context, CreateMessage, EventHandler, FullEvent, GatewayIntents, GenericChannelId, Token,
 };
 use serenity::prelude::Mentionable;
 use std::error::Error;
 use std::io::Cursor;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
-use crate::automod::RuleStore;
-
-mod automod;
-
-const AUTOMOD_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
+use discord_ocrs::automod::RuleStore;
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Config {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use discord_ocrs::parsed_automod_rule::{ParsedAction, ParsedAutomodRule};
+use crate::parsed_automod_rule::{ParsedAction, ParsedAutomodRule};
 use serenity::all::{Channel, ChannelId, Context, GuildId, Http, Message};
 use tokio::sync::RwLock;
 
