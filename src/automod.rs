@@ -1,9 +1,13 @@
-use std::{collections::{HashMap, HashSet}, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use regex::{Regex, RegexBuilder};
-use serenity::{all::{
-    Action, AutoModRule, Channel, ChannelId, Context, GenericChannelId, GuildId, Http, Message, PartialMember, Permissions, RoleId, Trigger, UserId,
-}};
+use serenity::all::{
+    Action, AutoModRule, Channel, ChannelId, Context, GenericChannelId, GuildId, Http, Message,
+    PartialMember, Permissions, RoleId, Trigger, UserId,
+};
 use tokio::sync::RwLock;
 
 /// A rule that matched, with details about what and which rule triggered.
@@ -99,35 +103,42 @@ impl RuleStore {
 
         // handle threads and channels
         let (channel_id, parent_id) = match channel {
-            Some(Channel::GuildViewable(channel)) => {
-                (message.channel_id, channel.parent_id)
-            },
+            Some(Channel::GuildViewable(channel)) => (message.channel_id, channel.parent_id),
             Some(Channel::GuildThread(thread)) => {
-                if let Some (parent) = thread.parent_id.to_guild_channel(&ctx, Some(guild_id)).await.ok() {
+                if let Some(parent) = thread
+                    .parent_id
+                    .to_guild_channel(&ctx, Some(guild_id))
+                    .await
+                    .ok()
+                {
                     (GenericChannelId::new(parent.id.get()), parent.parent_id)
                 } else {
                     (message.channel_id, None)
                 }
-            },
+            }
             Some(Channel::Private(_)) => {
                 return None;
             }
-            _ => (message.channel_id, None)
+            _ => (message.channel_id, None),
         };
 
-        // as per discord documentation, permissions are present in message objects and 
+        let parent_id = parent_id.map(|p| GenericChannelId::new(p.get()));
+
+        // as per discord documentation, permissions are present in message objects and
         // admin or manague guild perms bypass automod. guild owner always has all perms
-        if let Some(perms) = member.permissions && (perms.administrator() || perms.manage_guild())  {
+        if let Some(perms) = member.permissions
+            && (perms.administrator() || perms.manage_guild())
+        {
             return None;
         }
-        
+
         let rules = self.rules.read().await;
         let Some(guild_rules) = rules.get(&guild_id) else {
             return None;
         };
 
         for rule in guild_rules {
-            if !rule_applies(rule, member, channel_id, parent_id) {
+            if !rule.applies(member, channel_id, parent_id) {
                 continue;
             }
 
@@ -227,12 +238,15 @@ impl ParsedAutomodRule {
             }
         }
 
-        let exempt_channels = exempt_channels.iter().map(|c| GenericChannelId::new(c.get())).collect(); 
+        let exempt_channels = exempt_channels
+            .iter()
+            .map(|c| GenericChannelId::new(c.get()))
+            .collect();
 
         ParsedAutomodRule {
             name,
             action: ParsedAction::from_actions(actions),
-            exempt_roles: exempt_roles.iter().collect(),
+            exempt_roles: exempt_roles.iter().copied().collect(),
             exempt_channels,
             allow_regex: list_to_regex(&allow_list),
             deny_regex: list_to_regex(&strings),
@@ -249,6 +263,31 @@ impl ParsedAutomodRule {
     }
     fn blocks(&self) -> bool {
         self.action.alert_msg.is_some()
+    }
+
+    fn applies(
+        &self,
+        member: &PartialMember,
+        channel_id: GenericChannelId,
+        parent_id: Option<GenericChannelId>,
+    ) -> bool {
+        for role in &member.roles {
+            if self.exempt_roles.contains(role) {
+                return false;
+            }
+        }
+
+        if self.exempt_channels.contains(&channel_id) {
+            return false;
+        }
+
+        if let Some(parent_id) = parent_id
+            && self.exempt_channels.contains(&parent_id)
+        {
+            return false;
+        }
+
+        true
     }
 
     fn matches(&self, content: &str) -> Option<String> {
@@ -328,32 +367,6 @@ fn is_exempt(
     member_roles
         .iter()
         .any(|role| guild_admin_roles.contains(role) || config_exempt_roles.contains(role))
-}
-
-fn rule_applies(
-    rule: &ParsedAutomodRule,
-    member: &PartialMember,
-    channel_id: GenericChannelId,
-    parent_id: Option<GenericChannelId>,
-) -> bool {
-    for role in &rule.exempt_roles {
-        if member.roles.contains(role) {
-            return false;
-        }
-    }
-
-    for exempt_channel_id in &rule.exempt_channels {
-        if channel_id == *exempt_channel_id {
-            return false;
-        }
-
-        // handle channel groups
-        if parent_id == Some(*exempt_channel_id) {
-            return false;
-        }
-    }
-
-    true
 }
 
 /*
