@@ -19,9 +19,7 @@ pub struct RuleStore {
 
 impl RuleStore {
     pub fn new() -> Self {
-        Self {
-            ..Default::default()
-        }
+        Default::default()
     }
 
     /// Fetches the auto moderation rules of the given guilds from Discord, replacing the cached
@@ -156,12 +154,36 @@ impl RuleStore {
     }
 }
 
-/*
 #[cfg(test)]
 mod tests {
     use super::*;
     use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
     use rten::Model;
+    use serenity::all::{Action, GenericChannelId, Permissions, RoleId, UserId};
+    /// Whether a member is exempt from all automod checks: admins, the guild owner and members with
+    /// one of the configured exempt roles. Only used by tests.
+    #[cfg(test)]
+    fn is_exempt(
+        user_id: UserId,
+        permissions: Option<Permissions>,
+        member_roles: &[RoleId],
+        guild_owner_id: Option<UserId>,
+        guild_admin_roles: &[RoleId],
+        config_exempt_roles: &[RoleId],
+    ) -> bool {
+        if permissions.is_some_and(|permissions| permissions.administrator()) {
+            return true;
+        }
+
+        if guild_owner_id == Some(user_id) {
+            return true;
+        }
+
+        member_roles
+            .iter()
+            .any(|role| guild_admin_roles.contains(role) || config_exempt_roles.contains(role))
+    }
+
 
     fn ocr_image(path: &str) -> String {
         let detection_model =
@@ -198,14 +220,14 @@ mod tests {
 
         let rule = ParsedAutomodRule::from_parts(
             "NSFW Words".to_string(),
-            vec![Action::BlockMessage {
+            &[Action::BlockMessage {
                 custom_message: None,
             }],
-            vec![],
-            vec![],
-            vec!["opsec".to_string(), "identity".to_string()],
-            vec![],
-            vec![],
+            &[],
+            &[],
+            &["opsec".to_string(), "identity".to_string()],
+            &[],
+            &[],
         );
 
         assert_eq!(rule.name, "NSFW Words");
@@ -226,12 +248,12 @@ mod tests {
         // rule matches the text but only has an Alert action, so no message should be sent
         let rule = ParsedAutomodRule::from_parts(
             "NSFW Words".to_string(),
-            vec![Action::Alert(GenericChannelId::new(123))],
-            vec![],
-            vec![],
-            vec!["opsec".to_string(), "identity".to_string()],
-            vec![],
-            vec![],
+            &[Action::Alert(GenericChannelId::new(123))],
+            &[],
+            &[],
+            &["opsec".to_string(), "identity".to_string()],
+            &[],
+            &[],
         );
 
         assert!(!rule.blocks());
@@ -306,4 +328,4 @@ mod tests {
         ));
     }
 }
-*/
+

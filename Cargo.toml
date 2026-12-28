@@ -20,9 +20,9 @@ tokio = { version = "1.55.1", features = ["macros", "rt-multi-thread"] }
 serde = { version = "1.0.230", features = ["derive"] }
 log = "0.4.35"
 log4rs = "1"
-toml = "1.2.3+spec-1.1.0"
+toml = "1.2.3"
 ocrs = "0.14.0"
-rten = "0.28.0"
+rten = { version = "0.28.0", features = ["rten_format"] }
 reqwest = "0.13.5"
 image = "0.25.10"
 regex = "1.13.2"

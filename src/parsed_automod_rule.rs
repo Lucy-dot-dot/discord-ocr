@@ -15,7 +15,7 @@ pub struct ParsedAutomodRule {
     pub action: ParsedAction,
 
     // Trigger
-    pub allow_regex: Regex,
+    pub allow_regex: Option<Regex>,
     pub deny_regex: Regex,
     pub regex_patterns: Vec<Regex>,
 }
@@ -117,8 +117,8 @@ impl ParsedAutomodRule {
             action: ParsedAction::from_actions(actions),
             exempt_roles: exempt_roles.iter().copied().collect(),
             exempt_channels,
-            allow_regex: list_to_regex(&allow_list),
-            deny_regex: list_to_regex(&strings),
+            allow_regex: (!allow_list.is_empty()).then(|| list_to_regex(allow_list)),
+            deny_regex: list_to_regex(strings),
             regex_patterns: compiled,
         }
     }
@@ -130,7 +130,7 @@ impl ParsedAutomodRule {
 
         self.matches(content)
     }
-    fn blocks(&self) -> bool {
+    pub fn blocks(&self) -> bool {
         self.action.alert_msg.is_some()
     }
 
@@ -159,7 +159,7 @@ impl ParsedAutomodRule {
         true
     }
 
-    fn matches(&self, content: &str) -> Option<String> {
+    pub fn matches(&self, content: &str) -> Option<String> {
         // Direct discord regex
         for regex in &self.regex_patterns {
             if let Some(found) = regex.find(content) {
@@ -169,7 +169,12 @@ impl ParsedAutomodRule {
 
         // Word regex filters
         for found in self.deny_regex.find_iter(content) {
-            if !self.allow_regex.is_match(found.as_str()) {
+            // An empty allow list allows nothing
+            let allowed = self
+                .allow_regex
+                .as_ref()
+                .is_some_and(|regex| regex.is_match(found.as_str()));
+            if !allowed {
                 return Some(found.as_str().to_string());
             }
         }
