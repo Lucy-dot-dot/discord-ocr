@@ -1,13 +1,7 @@
-use std::{
-    collections::{HashMap, HashSet},
-    time::Duration,
-};
+use std::collections::HashMap;
 
-use regex::{Regex, RegexBuilder};
-use serenity::all::{
-    Action, AutoModRule, Channel, ChannelId, Context, GenericChannelId, GuildId, Http, Message,
-    PartialMember, Permissions, RoleId, Trigger, UserId,
-};
+use discord_ocrs::parsed_automod_rule::{ParsedAction, ParsedAutomodRule};
+use serenity::all::{Channel, Context, GenericChannelId, GuildId, Http, Message};
 use tokio::sync::RwLock;
 
 /// A rule that matched, with details about what and which rule triggered.
@@ -17,39 +11,15 @@ pub struct AutomodMatch {
     pub action: ParsedAction,
 }
 
-/// Auto moderation rule with pre-compiled regexes.
-pub struct ParsedAutomodRule {
-    pub name: String,
-    pub exempt_roles: HashSet<RoleId>,
-    pub exempt_channels: HashSet<GenericChannelId>,
-
-    // Action
-    pub action: ParsedAction,
-
-    // Trigger
-    pub allow_regex: Regex,
-    pub deny_regex: Regex,
-    pub regex_patterns: Vec<Regex>,
-}
-
-#[derive(Clone)]
-pub struct ParsedAction {
-    pub alert_msg: Option<String>,
-    pub timeout_duration: Option<Duration>,
-    pub alert_channel: Option<GenericChannelId>,
-}
-
 /// Cache of the auto moderation rules of all guilds, regularly refreshed from the Discord API.
 #[derive(Default)]
 pub struct RuleStore {
-    exempt_roles: Vec<RoleId>,
     rules: RwLock<HashMap<GuildId, Vec<ParsedAutomodRule>>>,
 }
 
 impl RuleStore {
-    pub fn new(exempt_roles: Vec<RoleId>) -> Self {
+    pub fn new() -> Self {
         Self {
-            exempt_roles,
             ..Default::default()
         }
     }
@@ -62,7 +32,10 @@ impl RuleStore {
         for guild_id in guilds {
             match guild_id.automod_rules(http).await {
                 Ok(rules) => {
-                    let parsed: Vec<_> = rules.into_iter().filter_map(parse_rule).collect();
+                    let parsed: Vec<_> = rules
+                        .into_iter()
+                        .filter_map(ParsedAutomodRule::from_rule)
+                        .collect();
                     log::info!(
                         "Loaded {} automod rules for guild {}",
                         parsed.len(),
@@ -81,6 +54,34 @@ impl RuleStore {
         }
 
         *self.rules.write().await = updated;
+    }
+
+    pub async fn remove_guild(&self, guild_id: GuildId) {
+        self.rules.write().await.remove(&guild_id);
+    }
+
+    pub async fn refresh_guild(&self, http: &Http, guild_id: GuildId) {
+        match guild_id.automod_rules(http).await {
+            Ok(rules) => {
+                let parsed: Vec<_> = rules
+                    .into_iter()
+                    .filter_map(ParsedAutomodRule::from_rule)
+                    .collect();
+                log::info!(
+                    "Loaded {} automod rules for guild {}",
+                    parsed.len(),
+                    guild_id
+                );
+                self.rules.write().await.insert(guild_id, parsed);
+            }
+            Err(err) => {
+                log::error!(
+                    "Error fetching automod rules for guild {}: {}",
+                    guild_id,
+                    err
+                );
+            }
+        }
     }
 
     /// Checks the given content (e.g. the OCR text of an image) against the rules of the
@@ -153,220 +154,6 @@ impl RuleStore {
 
         None
     }
-}
-
-/// Parses a rule fetched from Discord, pre-compiling its regexes. Disabled rules and rules whose
-/// trigger cannot be matched against text (e.g. Spam) are skipped.
-fn parse_rule(rule: AutoModRule) -> Option<ParsedAutomodRule> {
-    if !rule.enabled {
-        return None;
-    }
-
-    let Trigger::Keyword {
-        strings,
-        regex_patterns,
-        allow_list,
-    } = rule.trigger
-    else {
-        // only keyword rules can be matched against text
-        return None;
-    };
-
-    Some(ParsedAutomodRule::from_parts(
-        rule.name.to_string(),
-        &rule.actions,
-        &rule.exempt_roles,
-        &rule.exempt_channels,
-        &strings,
-        &regex_patterns,
-        &allow_list,
-    ))
-}
-
-impl ParsedAction {
-    pub fn from_actions(actions: &[Action]) -> Self {
-        let timeout_duration = actions.iter().find_map(|a| match a {
-            Action::Timeout(v) => Some(*v),
-            _ => None,
-        });
-
-        let alert_msg = actions.iter().find_map(|a| match a {
-            Action::BlockMessage {
-                custom_message: Some(msg),
-            } => Some(msg.to_string()),
-            Action::BlockMessage {
-                custom_message: None,
-            } => Some(String::new()),
-            _ => None,
-        });
-
-        let alert_channel = actions.iter().find_map(|a| match a {
-            Action::Alert(channel) => Some(*channel),
-            _ => None,
-        });
-
-        ParsedAction {
-            timeout_duration,
-            alert_msg,
-            alert_channel,
-        }
-    }
-}
-
-impl ParsedAutomodRule {
-    /// Builds a rule with pre-compiled regexes from its raw trigger parts. Invalid regex patterns
-    /// are skipped with a warning.
-    pub fn from_parts(
-        name: String,
-        actions: &[Action],
-        exempt_roles: &[RoleId],
-        exempt_channels: &[ChannelId],
-        strings: &[String],
-        regex_patterns: &[String],
-        allow_list: &[String],
-    ) -> Self {
-        let mut compiled = Vec::with_capacity(regex_patterns.len());
-        for pattern in regex_patterns {
-            match Regex::new(pattern) {
-                Ok(regex) => compiled.push(regex),
-                Err(err) => log::warn!(
-                    "Skipping invalid regex {:?} in automod rule {:?}: {}",
-                    pattern,
-                    name,
-                    err
-                ),
-            }
-        }
-
-        let exempt_channels = exempt_channels
-            .iter()
-            .map(|c| GenericChannelId::new(c.get()))
-            .collect();
-
-        ParsedAutomodRule {
-            name,
-            action: ParsedAction::from_actions(actions),
-            exempt_roles: exempt_roles.iter().copied().collect(),
-            exempt_channels,
-            allow_regex: list_to_regex(&allow_list),
-            deny_regex: list_to_regex(&strings),
-            regex_patterns: compiled,
-        }
-    }
-    // Returns a match only if the text triggers the rule *and* the rule would block the message.
-    fn flag_if_blocking(&self, content: &str) -> Option<String> {
-        if !self.blocks() {
-            return None;
-        }
-
-        self.matches(content)
-    }
-    fn blocks(&self) -> bool {
-        self.action.alert_msg.is_some()
-    }
-
-    fn applies(
-        &self,
-        member: &PartialMember,
-        channel_id: GenericChannelId,
-        parent_id: Option<GenericChannelId>,
-    ) -> bool {
-        for role in &member.roles {
-            if self.exempt_roles.contains(role) {
-                return false;
-            }
-        }
-
-        if self.exempt_channels.contains(&channel_id) {
-            return false;
-        }
-
-        if let Some(parent_id) = parent_id
-            && self.exempt_channels.contains(&parent_id)
-        {
-            return false;
-        }
-
-        true
-    }
-
-    fn matches(&self, content: &str) -> Option<String> {
-        // Direct discord regex
-        for regex in &self.regex_patterns {
-            if let Some(found) = regex.find(content) {
-                return Some(found.as_str().to_string());
-            }
-        }
-
-        // Word regex filters
-        for found in self.deny_regex.find_iter(content) {
-            if !self.allow_regex.is_match(found.as_str()) {
-                return Some(found.as_str().to_string());
-            }
-        }
-        None
-    }
-}
-
-fn list_to_regex(list: &[String]) -> Regex {
-    let regex = list
-        .iter()
-        .map(|word| {
-            let mut core = word.as_str();
-            let leading_star = core
-                .strip_prefix('*')
-                .map(|rest| {
-                    core = rest;
-                })
-                .is_some();
-            let trailing_star = core
-                .strip_suffix('*')
-                .map(|rest| {
-                    core = rest;
-                })
-                .is_some();
-
-            let mut pattern = regex::escape(core).replace(' ', r"\s+");
-
-            if !leading_star {
-                pattern.insert_str(0, r"\b");
-            }
-            if !trailing_star {
-                pattern.push_str(r"\b");
-            }
-
-            pattern
-        })
-        .collect::<Vec<_>>()
-        .join("|");
-
-    RegexBuilder::new(&regex)
-        .case_insensitive(true)
-        .build()
-        .unwrap()
-}
-
-/// Whether a member is exempt from all automod checks: admins, the guild owner and members with
-/// one of the configured exempt roles.
-fn is_exempt(
-    user_id: UserId,
-    permissions: Option<Permissions>,
-    member_roles: &[RoleId],
-    guild_owner_id: Option<UserId>,
-    guild_admin_roles: &[RoleId],
-    config_exempt_roles: &[RoleId],
-) -> bool {
-    if permissions.is_some_and(|permissions| permissions.administrator()) {
-        return true;
-    }
-
-    if guild_owner_id == Some(user_id) {
-        return true;
-    }
-
-    member_roles
-        .iter()
-        .any(|role| guild_admin_roles.contains(role) || config_exempt_roles.contains(role))
 }
 
 /*

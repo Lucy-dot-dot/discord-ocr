@@ -33,8 +33,6 @@ pub struct Config {
     pub token: String,
     pub msg_channel: ChannelId,
     pub automod_channel: ChannelId,
-    #[serde(default)]
-    pub automod_exempt_roles: Vec<RoleId>,
 }
 
 impl Config {
@@ -291,8 +289,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let raw = std::fs::read_to_string("config.toml")?;
     let config: Config = toml::from_str(&raw)?;
     let token = config.resolve_token();
-
-    let exempt_roles = config.automod_exempt_roles.clone();
 
     let handler = Handler {
         config: Arc::new(config),
