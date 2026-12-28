@@ -95,7 +95,6 @@ pub struct Handler {
     config: Arc<Config>,
     engine: OcrEngine,
     automod_rules: Arc<RuleStore>,
-    automod_refresh_started: AtomicBool,
 }
 
 #[serenity::async_trait]
@@ -239,9 +238,21 @@ impl EventHandler for Handler {
                     }
                 }
             }
-            FullEvent::GuildCreate { guild, is_new, .. } => {
+            FullEvent::GuildCreate { guild, .. } => {
                 self.automod_rules
                     .refresh_guild(&ctx.http, guild.id())
+                    .await;
+            }
+
+            FullEvent::GuildDelete { incomplete, .. } => {
+                self.automod_rules.remove_guild(incomplete.id).await;
+            }
+
+            FullEvent::AutoModRuleCreate { rule, .. }
+            | FullEvent::AutoModRuleDelete { rule, .. }
+            | FullEvent::AutoModRuleUpdate { rule, .. } => {
+                self.automod_rules
+                    .refresh_guild(&ctx.http, rule.guild_id)
                     .await;
             }
 
