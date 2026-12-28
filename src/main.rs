@@ -288,7 +288,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         config: Arc::new(config),
         engine,
         automod_rules: Arc::new(RuleStore::new()),
-        automod_refresh_started: AtomicBool::new(false),
     };
 
     let intents = GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILD_MESSAGES;
