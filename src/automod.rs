@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use discord_ocrs::parsed_automod_rule::{ParsedAction, ParsedAutomodRule};
-use serenity::all::{Channel, Context, GenericChannelId, GuildId, Http, Message};
+use serenity::all::{Channel, ChannelId, Context, GuildId, Http, Message};
 use tokio::sync::RwLock;
 
 /// A rule that matched, with details about what and which rule triggered.
@@ -112,7 +112,7 @@ impl RuleStore {
                     .await
                     .ok()
                 {
-                    (GenericChannelId::new(parent.id.get()), parent.parent_id)
+                    (parent.id.widen(), parent.parent_id)
                 } else {
                     (message.channel_id, None)
                 }
@@ -123,7 +123,7 @@ impl RuleStore {
             _ => (message.channel_id, None),
         };
 
-        let parent_id = parent_id.map(|p| GenericChannelId::new(p.get()));
+        let parent_id = parent_id.map(ChannelId::widen);
 
         // as per discord documentation, permissions are present in message objects and
         // admin or manague guild perms bypass automod. guild owner always has all perms

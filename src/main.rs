@@ -12,7 +12,8 @@ use rten::Model;
 use serde::Deserialize;
 use serenity::Client;
 use serenity::all::{
-    ChannelId, Context, CreateMessage, EventHandler, GatewayIntents, Message, Ready, RoleId,
+    ChannelId, Context, CreateMessage, EventHandler, FullEvent, GatewayIntents, GenericChannelId,
+    Message, Ready, RoleId, Token,
 };
 use serenity::prelude::Mentionable;
 use std::error::Error;
@@ -29,21 +30,10 @@ const AUTOMOD_REFRESH_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Config {
+    pub token: Token,
     #[serde(default)]
-    pub token: String,
-    pub msg_channel: ChannelId,
-    pub automod_channel: ChannelId,
-}
-
-impl Config {
-    pub fn resolve_token(&self) -> String {
-        let trimmed = self.token.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-        std::env::var("DISCORD_TOKEN")
-            .expect("No token in config.toml and the DISCORD_TOKEN env var is not set")
-    }
+    pub msg_channel: GenericChannelId,
+    pub automod_channel: GenericChannelId,
 }
 
 fn init_logging() -> Result<(), Box<dyn Error>> {
@@ -110,164 +100,158 @@ pub struct Handler {
 
 #[serenity::async_trait]
 impl EventHandler for Handler {
-    async fn message(&self, ctx: Context, message: Message) {
-        let urls: Vec<String> = message
-            .attachments
-            .iter()
-            .filter(|attachment| {
-                attachment
-                    .content_type
-                    .as_ref()
-                    .map(|ct| ct.starts_with("image/"))
-                    .unwrap_or(false)
-            })
-            .map(|attachment| attachment.proxy_url.clone())
-            .collect();
+    async fn dispatch(&self, ctx: &Context, event: &FullEvent) {
+        match event {
+            FullEvent::Message { new_message, .. } => {
+                let urls: Vec<String> = new_message
+                    .attachments
+                    .iter()
+                    .filter(|attachment| {
+                        attachment
+                            .content_type
+                            .as_ref()
+                            .map(|ct| ct.starts_with("image/"))
+                            .unwrap_or(false)
+                    })
+                    .map(|attachment| attachment.proxy_url.to_string())
+                    .collect();
 
-        /*urls.extend(
-            message
-                .embeds
-                .iter()
-                .filter_map(|embed| embed.url.as_ref().cloned()),
-        );*/
-        let mut images = vec![];
-        for url in urls {
-            log::debug!("Fetching image: {}", url);
-            match reqwest::get(&url).await {
-                Ok(content) => {
-                    if content.status().is_success() {
-                        log::debug!("Fetching bytes: {}", url);
-                        let bytes = match content.bytes().await {
-                            Ok(bytes) => bytes,
+                /*urls.extend(
+                    message
+                        .embeds
+                        .iter()
+                        .filter_map(|embed| embed.url.as_ref().cloned()),
+                );*/
+                let mut images = vec![];
+                for url in urls {
+                    log::debug!("Fetching image: {}", url);
+                    match reqwest::get(&url).await {
+                        Ok(content) => {
+                            if content.status().is_success() {
+                                log::debug!("Fetching bytes: {}", url);
+                                let bytes = match content.bytes().await {
+                                    Ok(bytes) => bytes,
+                                    Err(err) => {
+                                        log::error!("Error fetching image: {}", err);
+                                        continue;
+                                    }
+                                };
+                                log::debug!("Fetched image: {}bytes", bytes.len());
+                                images.push(bytes);
+                            } else {
+                                log::error!(
+                                    "Error fetching image: {} {}",
+                                    content.status(),
+                                    content.text().await.unwrap_or_default()
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            log::error!("Error fetching image: {}", err);
+                        }
+                    }
+                }
+
+                for img in images {
+                    log::debug!("Parsing image");
+                    // TODO: animated images (GIFs) only decode their first frame
+                    let parsed = match ImageReader::new(Cursor::new(img)).with_guessed_format() {
+                        Ok(image) => match image.decode() {
+                            Ok(image) => image.into_rgb8(),
                             Err(err) => {
-                                log::error!("Error fetching image: {}", err);
+                                log::error!("Error decoding image: {}", err);
+                                continue;
+                            }
+                        },
+                        Err(err) => {
+                            log::error!("Error guessing image format: {}", err);
+                            continue;
+                        }
+                    };
+
+                    let img_source =
+                        match ImageSource::from_bytes(parsed.as_raw(), parsed.dimensions()) {
+                            Ok(img_source) => img_source,
+                            Err(err) => {
+                                log::error!("Error creating image source: {}", err);
                                 continue;
                             }
                         };
-                        log::debug!("Fetched image: {}bytes", bytes.len());
-                        images.push(bytes);
-                    } else {
-                        log::error!(
-                            "Error fetching image: {} {}",
-                            content.status(),
-                            content.text().await.unwrap_or_default()
+                    log::debug!("Parsed image");
+                    let prepared = match self.engine.prepare_input(img_source) {
+                        Ok(output) => output,
+                        Err(err) => {
+                            log::error!("Error preparing input: {}", err);
+                            continue;
+                        }
+                    };
+                    log::debug!("Prepared image for OCR");
+                    let text = match self.engine.get_text(&prepared) {
+                        Ok(text) => text,
+                        Err(err) => {
+                            log::error!("Error getting text: {}", err);
+                            continue;
+                        }
+                    };
+                    log::debug!("Detected text: {}", text);
+
+                    match self
+                        .config
+                        .msg_channel
+                        .send_message(&ctx.http, CreateMessage::new().content(&text))
+                        .await
+                    {
+                        Ok(_) => {
+                            log::debug!("Message sent successfully");
+                        }
+                        Err(err) => {
+                            log::error!("Error sending message: {}", err);
+                        }
+                    }
+
+                    if let Some(matched) = self
+                        .automod_rules
+                        .check_message(&ctx, &new_message, &text)
+                        .await
+                    {
+                        log::info!(
+                            "Automod rule {:?} matched image text from {}",
+                            matched.rule_name,
+                            new_message.author.tag()
                         );
+                        let alert = format!(
+                            "Automod rule **{}** matched text in an image by {} ({}) in {}: `{}`\n{}",
+                            matched.rule_name,
+                            new_message.author.mention(),
+                            new_message.author.tag(),
+                            new_message.channel_id.mention(),
+                            matched.matched,
+                            new_message.link()
+                        );
+                        if let Err(err) = self
+                            .config
+                            .automod_channel
+                            .send_message(&ctx.http, CreateMessage::new().content(alert))
+                            .await
+                        {
+                            log::error!("Error sending automod alert: {}", err);
+                        }
                     }
                 }
-                Err(err) => {
-                    log::error!("Error fetching image: {}", err);
-                }
             }
+            FullEvent::GuildCreate { guild, is_new, .. } => {
+                self.automod_rules
+                    .refresh_guild(&ctx.http, guild.id())
+                    .await;
+            }
+
+            FullEvent::Ready {
+                data_about_bot: _, ..
+            } => {
+                log::info!("Bot is online and watching for invites coming in");
+            }
+            _ => (),
         }
-
-        for img in images {
-            log::debug!("Parsing image");
-            // TODO: animated images (GIFs) only decode their first frame
-            let parsed = match ImageReader::new(Cursor::new(img)).with_guessed_format() {
-                Ok(image) => match image.decode() {
-                    Ok(image) => image.into_rgb8(),
-                    Err(err) => {
-                        log::error!("Error decoding image: {}", err);
-                        continue;
-                    }
-                },
-                Err(err) => {
-                    log::error!("Error guessing image format: {}", err);
-                    continue;
-                }
-            };
-
-            let img_source = match ImageSource::from_bytes(parsed.as_raw(), parsed.dimensions()) {
-                Ok(img_source) => img_source,
-                Err(err) => {
-                    log::error!("Error creating image source: {}", err);
-                    continue;
-                }
-            };
-            log::debug!("Parsed image");
-            let prepared = match self.engine.prepare_input(img_source) {
-                Ok(output) => output,
-                Err(err) => {
-                    log::error!("Error preparing input: {}", err);
-                    continue;
-                }
-            };
-            log::debug!("Prepared image for OCR");
-            let text = match self.engine.get_text(&prepared) {
-                Ok(text) => text,
-                Err(err) => {
-                    log::error!("Error getting text: {}", err);
-                    continue;
-                }
-            };
-            log::debug!("Detected text: {}", text);
-
-            match self
-                .config
-                .msg_channel
-                .send_message(&ctx.http, CreateMessage::new().content(&text))
-                .await
-            {
-                Ok(_) => {
-                    log::debug!("Message sent successfully");
-                }
-                Err(err) => {
-                    log::error!("Error sending message: {}", err);
-                }
-            }
-
-            if let Some(matched) = self
-                .automod_rules
-                .check_message(&ctx, &message, &text)
-                .await
-            {
-                log::info!(
-                    "Automod rule {:?} matched image text from {}",
-                    matched.rule_name,
-                    message.author.tag()
-                );
-                let alert = format!(
-                    "Automod rule **{}** matched text in an image by {} ({}) in {}: `{}`\n{}",
-                    matched.rule_name,
-                    message.author.mention(),
-                    message.author.tag(),
-                    message.channel_id.mention(),
-                    matched.matched,
-                    message.link()
-                );
-                if let Err(err) = self
-                    .config
-                    .automod_channel
-                    .send_message(&ctx.http, CreateMessage::new().content(alert))
-                    .await
-                {
-                    log::error!("Error sending automod alert: {}", err);
-                }
-            }
-        }
-    }
-
-    async fn cache_ready(&self, ctx: Context, _guilds: Vec<serenity::all::GuildId>) {
-        // cache_ready fires again on reconnects, only start the refresh task once
-        if self.automod_refresh_started.swap(true, Ordering::SeqCst) {
-            return;
-        }
-
-        let rules = Arc::clone(&self.automod_rules);
-        let http = ctx.http.clone();
-        let cache = Arc::clone(&ctx.cache);
-
-        tokio::spawn(async move {
-            loop {
-                let guilds = cache.guilds();
-                rules.refresh(&http, guilds).await;
-                tokio::time::sleep(AUTOMOD_REFRESH_INTERVAL).await;
-            }
-        });
-    }
-
-    async fn ready(&self, _ctx: Context, _ready: Ready) {
-        log::info!("Bot is online and watching for invites coming in");
     }
 }
 
@@ -288,19 +272,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let raw = std::fs::read_to_string("config.toml")?;
     let config: Config = toml::from_str(&raw)?;
-    let token = config.resolve_token();
 
     let handler = Handler {
         config: Arc::new(config),
         engine,
-        automod_rules: Arc::new(RuleStore::new(exempt_roles)),
+        automod_rules: Arc::new(RuleStore::new()),
         automod_refresh_started: AtomicBool::new(false),
     };
 
     let intents = GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILD_MESSAGES;
 
-    let mut client = Client::builder(&token, intents)
-        .event_handler(handler)
+    let mut client = Client::builder(handler.config.token.clone(), intents)
+        .event_handler(Arc::new(handler))
         .await?;
     client.start().await?;
     Ok(())
