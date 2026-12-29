@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::parsed_automod_rule::{ParsedAction, ParsedAutomodRule};
-use serenity::all::{Channel, ChannelId, Context, GuildId, Http, Message};
+use serenity::all::{Channel, ChannelId, Context, GenericChannelId, GuildId, Http, Message};
 use tokio::sync::RwLock;
 
 /// A rule that matched, with details about what and which rule triggered.
@@ -82,6 +82,45 @@ impl RuleStore {
         }
     }
 
+    pub async fn should_check_message(&self, ctx: &Context, message: &Message) -> bool {
+        let Some(guild_id) = message.guild_id else {
+            return false;
+        };
+
+        let Some(member) = &message.member else {
+            return false;
+        };
+
+        if let Some(user) = &member.user
+            && user.bot()
+        {
+            return false;
+        }
+
+        if let Some(perms) = member.permissions
+            && (perms.administrator() || perms.manage_guild())
+        {
+            return false;
+        }
+
+        // as per discord documentation, permissions are present in message objects and
+        // admin or manague guild perms bypass automod. guild owner always has all perms
+        let rules = self.rules.read().await;
+        let Some(rules) = rules.get(&guild_id) else {
+            return false;
+        };
+
+        let (channel_id, parent_id) = get_parent_id(message, ctx).await;
+
+        for rule in rules {
+            if rule.applies(member, channel_id, parent_id) {
+                return true;
+            }
+        }
+
+        false
+    }
+
     /// Checks the given content (e.g. the OCR text of an image) against the rules of the
     /// message's guild and returns the first match, if any.
     pub async fn check_message(
@@ -98,38 +137,7 @@ impl RuleStore {
             return None;
         };
 
-        let channel = message.channel(&ctx).await.ok();
-
-        // handle threads and channels
-        let (channel_id, parent_id) = match channel {
-            Some(Channel::GuildViewable(channel)) => (message.channel_id, channel.parent_id),
-            Some(Channel::GuildThread(thread)) => {
-                if let Some(parent) = thread
-                    .parent_id
-                    .to_guild_channel(&ctx, Some(guild_id))
-                    .await
-                    .ok()
-                {
-                    (parent.id.widen(), parent.parent_id)
-                } else {
-                    (message.channel_id, None)
-                }
-            }
-            Some(Channel::Private(_)) => {
-                return None;
-            }
-            _ => (message.channel_id, None),
-        };
-
-        let parent_id = parent_id.map(ChannelId::widen);
-
-        // as per discord documentation, permissions are present in message objects and
-        // admin or manague guild perms bypass automod. guild owner always has all perms
-        if let Some(perms) = member.permissions
-            && (perms.administrator() || perms.manage_guild())
-        {
-            return None;
-        }
+        let (channel_id, parent_id) = get_parent_id(message, ctx).await;
 
         let rules = self.rules.read().await;
         let Some(guild_rules) = rules.get(&guild_id) else {
@@ -152,6 +160,34 @@ impl RuleStore {
 
         None
     }
+}
+
+async fn get_parent_id(
+    message: &Message,
+    ctx: &Context,
+) -> (GenericChannelId, Option<GenericChannelId>) {
+    // handle threads and channel groups
+    let channel = message.channel(&ctx).await.ok();
+
+    let (channel_id, parent_id) = match channel {
+        Some(Channel::GuildViewable(channel)) => (message.channel_id, channel.parent_id),
+        Some(Channel::GuildThread(thread)) => {
+            if let Some(parent) = thread
+                .parent_id
+                .to_guild_channel(&ctx, message.guild_id)
+                .await
+                .ok()
+            {
+                (parent.id.widen(), parent.parent_id)
+            } else {
+                (message.channel_id, None)
+            }
+        }
+        _ => (message.channel_id, None),
+    };
+
+    let parent_id = parent_id.map(ChannelId::widen);
+    (channel_id, parent_id)
 }
 
 #[cfg(test)]
@@ -183,7 +219,6 @@ mod tests {
             .iter()
             .any(|role| guild_admin_roles.contains(role) || config_exempt_roles.contains(role))
     }
-
 
     fn ocr_image(path: &str) -> String {
         let detection_model =
@@ -328,4 +363,3 @@ mod tests {
         ));
     }
 }
-

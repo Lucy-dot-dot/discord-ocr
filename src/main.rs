@@ -95,6 +95,11 @@ impl EventHandler for Handler {
     async fn dispatch(&self, ctx: &Context, event: &FullEvent) {
         match event {
             FullEvent::Message { new_message, .. } => {
+                // Do not download if we don't need to check againt any rule
+                if !self.automod_rules.should_check_message(ctx, new_message).await{
+                    return;
+                }
+
                 let urls: Vec<String> = new_message
                     .attachments
                     .iter()
