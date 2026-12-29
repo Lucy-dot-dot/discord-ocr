@@ -12,7 +12,7 @@ use rten::Model;
 use serde::Deserialize;
 use serenity::Client;
 use serenity::all::{
-    Context, CreateMessage, EventHandler, FullEvent, GatewayIntents, GenericChannelId, Token,
+    Attachment, Context, CreateMessage, Embed, EventHandler, FullEvent, GatewayIntents, GenericChannelId, Message, MessageReferenceKind, Token,
 };
 use serenity::prelude::Mentionable;
 use std::error::Error;
@@ -28,6 +28,51 @@ pub struct Config {
     pub msg_channel: GenericChannelId,
     pub automod_channel: GenericChannelId,
 }
+
+    fn format_embeds(embeds: &[Embed]) -> Vec<String> {
+        // GIFs, only get the thumbnail url as it's static and can't be in any weird formats
+        let urls = embeds
+            .iter()
+            .filter_map(|embed| embed.thumbnail.as_ref())
+            .map(|thumbnail| thumbnail.url.to_string())
+            .collect();
+
+        return urls;
+    }
+
+    fn format_attachments(attachments: &[Attachment]) -> Vec<String> {
+        let urls: Vec<String> = attachments
+            .iter()
+            .filter(|attachment| {
+                attachment
+                    .content_type
+                    .as_deref()
+                    .is_some_and(|content_type| content_type.starts_with("image/"))
+            })
+            .map(|attachment| {
+                attachment.proxy_url.to_string()
+            })
+            .collect();
+
+        return urls;
+    }
+
+    fn extract_images_urls(message: &Message)-> Vec<String> {
+        let mut attachments = format_attachments(&message.attachments);
+        attachments.extend(format_embeds(&message.embeds));
+
+        // if message is a forward, handle it separately
+        if let Some(reference) = &message.message_reference
+            && reference.kind == MessageReferenceKind::Forward
+        {
+
+            for snapshot in &message.message_snapshots {
+                attachments.extend(format_attachments(&snapshot.attachments));
+                attachments.extend(format_embeds(&snapshot.embeds));
+            }
+        }
+        attachments
+    }
 
 fn init_logging() -> Result<(), Box<dyn Error>> {
     let pattern = "{d(%Y-%m-%d %H:%M:%S)} {M} {l:5} - {m}{n}";
@@ -100,25 +145,8 @@ impl EventHandler for Handler {
                     return;
                 }
 
-                let urls: Vec<String> = new_message
-                    .attachments
-                    .iter()
-                    .filter(|attachment| {
-                        attachment
-                            .content_type
-                            .as_ref()
-                            .map(|ct| ct.starts_with("image/"))
-                            .unwrap_or(false)
-                    })
-                    .map(|attachment| attachment.proxy_url.to_string())
-                    .collect();
+                let urls: Vec<String> = extract_images_urls(&new_message);
 
-                /*urls.extend(
-                    message
-                        .embeds
-                        .iter()
-                        .filter_map(|embed| embed.url.as_ref().cloned()),
-                );*/
                 let mut images = vec![];
                 for url in urls {
                     log::debug!("Fetching image: {}", url);

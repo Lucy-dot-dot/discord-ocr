@@ -2,7 +2,7 @@ use std::{collections::HashSet, time::Duration};
 
 use regex::{Regex, RegexBuilder};
 use serenity::all::{
-    Action, AutoModRule, ChannelId, GenericChannelId, PartialMember, RoleId, Trigger,
+    Action, AutoModRule, ChannelId, Context, CreateEmbed, EditMember, GenericChannelId, Message, PartialMember, RoleId, Timestamp, Trigger,
 };
 
 /// Auto moderation rule with pre-compiled regexes.
@@ -54,6 +54,35 @@ impl ParsedAction {
             alert_msg,
             alert_channel,
         }
+    }
+
+    pub async fn enforce(&self, message: &Message, text: String, matched: String, ctx: &Context) -> Option<CreateEmbed> {
+        if let Some(timeout_duration) = self.timeout_duration {
+
+            let until = Timestamp::from_unix_timestamp(message.id.created_at().unix_timestamp() + timeout_duration.as_secs() as i64).expect("Shouldn't fail in like 100 years at least");
+
+            ctx.http.edit_member(
+                message.guild_id.unwrap(),
+                message.author.id,
+                &EditMember::new()
+                    .disable_communication_until(until)
+                    .audit_log_reason("Automod matched image"),
+                None,
+            ).await;
+        }
+
+        // this means it should be deleted
+        if self.alert_msg.is_some() {
+            message.delete(&ctx.http, Some("Automod matched image")).await;
+        }
+
+        if let Some(channel) = self.alert_channel {
+            
+        }
+
+        // TODO: send alert to user in DMs
+
+        None
     }
 }
 
